@@ -495,14 +495,16 @@ button.primary { background:#1673b1; color:white; border-color:#1673b1; }
 #paper svg { display:block; width:100%; height:auto; touch-action:pan-y; }
 #paper .drag-target { cursor:grab; touch-action:none; }
 #paper .drag-target.active { cursor:grabbing; }
+#paper .drag-target.selected { filter:drop-shadow(0 0 1.6px #2684ff); }
 #paper .drag-target:hover { filter:drop-shadow(0 0 1px #2684ff); }
 </style></head><body>
 <div id="toolbar">
-<button id="undo">Undo</button><button id="reset">Reset positions</button>
+<button id="undo">Undo</button><button id="reset">Reset all</button>
+<button id="smaller" disabled>−</button><label>Object size <input id="size" type="number" min="25" max="200" step="5" value="100" disabled style="width:65px"> %</label><button id="larger" disabled>+</button><button id="reset-size" disabled>100%</button>
 <label>View <select id="zoom"><option value="75">75%</option><option value="100" selected>100%</option><option value="125">125%</option><option value="150">150%</option></select></label>
 <label>Export <select id="dpi"><option>150</option><option selected>300</option><option>600</option></select> dpi</label>
 <button class="primary" id="png">Download PNG</button><button id="svg">Download SVG</button>
-<span id="status">Drag legends, labels or titles. Data are locked.</span>
+<span id="status">Click an object to resize or drag it. Data are locked.</span>
 </div><div id="viewport"><div id="paper">__SVG__</div></div>
 <script>
 (() => {
@@ -510,17 +512,42 @@ const root=document.querySelector('#paper svg'), status=document.querySelector('
 const ns='http://www.w3.org/2000/svg', paper=document.querySelector('#paper');
 const groups=Array.from(root.querySelectorAll('g[id^="move-"]'));
 const offsets=new Map(), history=[];
-let drag=null;
-function apply(g,x,y) {
-  offsets.set(g,[x,y]);
-  g.setAttribute('transform','translate('+x+' '+y+')'+(g.dataset.originalTransform?' '+g.dataset.originalTransform:''));
+let drag=null, selected=null;
+const centers=new Map();
+const sizeInput=document.querySelector('#size');
+function select(g){
+  if(selected)selected.classList.remove('selected');
+  selected=g;
+  if(g)g.classList.add('selected');
+  for(const id of ['size','smaller','larger','reset-size']) document.getElementById(id).disabled=!g;
+  sizeInput.value=g?Math.round(offsets.get(g)[2]*100):100;
+}
+function resize(percent){
+  if(!selected)return;
+  const old=offsets.get(selected).slice(), n=Math.max(25,Math.min(200,Number(percent)||100));
+  if(n/100!==old[2]){
+    history.push([selected,...old]);
+    apply(selected,old[0],old[1],n/100);
+  }
+  sizeInput.value=n;
+  status.textContent='Object size: '+n+'%.';
+}
+sizeInput.addEventListener('change',()=>resize(sizeInput.value));
+document.querySelector('#smaller').onclick=()=>resize(Math.round(offsets.get(selected)[2]*100)-5);
+document.querySelector('#larger').onclick=()=>resize(Math.round(offsets.get(selected)[2]*100)+5);
+document.querySelector('#reset-size').onclick=()=>resize(100);
+function apply(g,x,y,scale=1) {
+  offsets.set(g,[x,y,scale]);
+  const [cx,cy]=centers.get(g);
+  g.setAttribute('transform','translate('+x+' '+y+')'+(g.dataset.originalTransform?' '+g.dataset.originalTransform:'')+' translate('+cx+' '+cy+') scale('+scale+') translate('+(-cx)+' '+(-cy)+')');
 }
 for(const g of groups){
   g.dataset.originalTransform=g.getAttribute('transform')||'';
   g.classList.add('drag-target');
-  offsets.set(g,[0,0]);
+  offsets.set(g,[0,0,1]);
   // Transparent hit rectangle enables grabbing whitespace inside a legend or label.
   const box=g.getBBox(), hit=document.createElementNS(ns,'rect');
+  centers.set(g,[box.x+box.width/2,box.y+box.height/2]);
   hit.setAttribute('x',box.x-3);hit.setAttribute('y',box.y-3);
   hit.setAttribute('width',Math.max(1,box.width+6));hit.setAttribute('height',Math.max(1,box.height+6));
   hit.setAttribute('fill','transparent');hit.setAttribute('data-editor-hit','1');
@@ -532,7 +559,9 @@ function point(e,g){
 }
 root.addEventListener('pointerdown',e=>{
   const g=e.target.closest('g[id^="move-"]');
-  if(!g||e.button!==0)return;
+  if(e.button!==0)return;
+  if(!g){select(null);return;}
+  select(g);
   e.preventDefault();
   const p=point(e,g), old=offsets.get(g).slice();
   drag={g,p,old,id:e.pointerId};
@@ -542,7 +571,7 @@ root.addEventListener('pointerdown',e=>{
 root.addEventListener('pointermove',e=>{
   if(!drag||drag.id!==e.pointerId)return;
   const p=point(e,drag.g);
-  apply(drag.g,drag.old[0]+p.x-drag.p.x,drag.old[1]+p.y-drag.p.y);
+  apply(drag.g,drag.old[0]+p.x-drag.p.x,drag.old[1]+p.y-drag.p.y,drag.old[2]);
 });
 function end(e){
   if(!drag||drag.id!==e.pointerId)return;
@@ -552,8 +581,8 @@ function end(e){
   status.textContent='Position updated. Export when ready.';
 }
 root.addEventListener('pointerup',end);root.addEventListener('pointercancel',end);
-document.querySelector('#undo').onclick=()=>{const h=history.pop();if(h)apply(...h)};
-document.querySelector('#reset').onclick=()=>{for(const g of groups)apply(g,0,0);history.length=0;status.textContent='Original layout restored.'};
+document.querySelector('#undo').onclick=()=>{const h=history.pop();if(h){apply(...h);select(h[0]);}};
+document.querySelector('#reset').onclick=()=>{for(const g of groups)apply(g,0,0,1);history.length=0;select(null);status.textContent='Original layout restored.'};
 document.querySelector('#zoom').onchange=e=>paper.style.width=e.target.value+'%';
 function exportedSVG(){
   const clone=root.cloneNode(true);
@@ -638,7 +667,7 @@ def main():
     options["nmin"] = st.sidebar.checkbox("Nmin", value=True)
     try:
         fig = generate_chart(data, start, end, options)
-        st.caption("Drag individual labels, legends, titles and the colorbar. Data and axes remain fixed.")
+        st.caption("Click an object and adjust Object size (25–200%), or drag it. Data and axes remain fixed.")
         components.html(editor_html(fig, start, end), height=1050, scrolling=True)
         with st.expander("Original unedited downloads"):
             for fmt in ("png", "tiff"):
