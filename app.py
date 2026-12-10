@@ -7,7 +7,8 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 from matplotlib.colors import LinearSegmentedColormap
-from matplotlib.dates import YearLocator, DateFormatter
+from matplotlib.dates import YearLocator, DateFormatter, AutoDateLocator, ConciseDateFormatter, date2num
+from matplotlib.ticker import MaxNLocator
 
 st.set_page_config(page_title="Marchfeld Data Dashboard", layout="wide")
 
@@ -114,7 +115,7 @@ def generate_chart(fruchtfolge_file_path, start_year, end_year, options):
     df_pflanzenhoehe = df_pflanzenhoehe[
         (df_pflanzenhoehe['Date'].dt.year >= start_year) & (df_pflanzenhoehe['Date'].dt.year <= end_year)]
     fruchtfolge_df = fruchtfolge_df[
-        (fruchtfolge_df['Start'].dt.year >= start_year) & (fruchtfolge_df['End'].dt.year <= end_year)]
+        (fruchtfolge_df['Start'] <= pd.Timestamp(f'{end_year}-12-31')) & (fruchtfolge_df['End'] >= pd.Timestamp(f'{start_year}-01-01')) & (fruchtfolge_df['End'] >= fruchtfolge_df['Start']) & fruchtfolge_df['Crop'].notna()]
     df_bodenbearbeitung = df_bodenbearbeitung[
         (df_bodenbearbeitung['Date'].dt.year >= start_year) & (df_bodenbearbeitung['Date'].dt.year <= end_year)]
     df_beregnung = df_beregnung[
@@ -133,7 +134,25 @@ def generate_chart(fruchtfolge_file_path, start_year, end_year, options):
     mask = (nmin_data['Date'].dt.year >= start_year) & (nmin_data['Date'].dt.year <= end_year)
     nmin_data = nmin_data[mask]
 
-    fig, ax = plt.subplots(4, 1, figsize=(12, 20), sharex=True)
+    layout = options.get("layout", {})
+    auto = layout.get("auto", True)
+    width = layout.get("width", 14)
+    height = layout.get("height", 4.5)
+    font = layout.get("font", 13)
+    spacing = layout.get("spacing", 0.35)
+    mode = layout.get("legend", "Automatic")
+    adaptive_y = layout.get("adaptive_y", False)
+    active = [show_temperature or show_beregnung or show_klimadaten,
+              show_fruchtfolge or show_pflanzenhoehe or show_bodenbearbeitung or show_duenger,
+              bool(selected_parameters),
+              show_nitrat_saugkerze or show_nitrat_sickerwanne or show_chlorid or show_bromid or show_sickerwassermenge or show_n_frachten]
+    fig, ax = plt.subplots(4, 1, figsize=(width, height * 4), sharex=True)
+    fig.subplots_adjust(left=.14, right=.85, top=.94, bottom=.08, hspace=spacing)
+    span_days = (pd.Timestamp(f'{end_year}-12-31') - pd.Timestamp(f'{start_year}-01-01')).days + 1
+    def bw(days):
+        return min(days, max(.3, span_days / (width * 15))) if auto else days
+    crop_axis = None
+    cax = None
 
     # Finde das minimale und maximale Datum über alle relevanten Datensätze hinweg
     min_date = pd.Timestamp(f'{start_year}-01-01')
@@ -150,9 +169,9 @@ def generate_chart(fruchtfolge_file_path, start_year, end_year, options):
     ax0_secondary.set_ylabel('Precipitation / Irrigation (light green) in mm', color='blue', fontsize=13)
     ax0_secondary.invert_yaxis()  # Invert the secondary y-axis
     if show_beregnung:
-        ax0_secondary.bar(df_beregnung['Date'], df_beregnung['Rain amount mm'], width=7, color='aquamarine', alpha=0.95)
+        ax0_secondary.bar(df_beregnung['Date'], df_beregnung['Rain amount mm'], width=bw(7), color='aquamarine', alpha=0.95)
     if show_klimadaten:
-        ax0_secondary.bar(df_klimadaten['Date'], df_klimadaten['Precipitation'], width=2, color='blue', alpha=0.5)
+        ax0_secondary.bar(df_klimadaten['Date'], df_klimadaten['Precipitation'], width=bw(2), color='blue', alpha=0.5)
     ax0_secondary.tick_params(axis='y', labelcolor='blue', labelsize=14)
 
     # Configure the x-axis with larger font for year labels
@@ -200,14 +219,8 @@ def generate_chart(fruchtfolge_file_path, start_year, end_year, options):
                 # Draw only the vertical line at each "Bodenbearbeitung" date
                 ax[1].axvline(x=row['Date'], color='orange', linestyle='-', linewidth=1, zorder=1)
 
-    # Add a custom legend for Bodenbearbeitung with larger font size
-    ax[1].legend(
-        [plt.Line2D([0], [0], color='orange', linestyle='-', linewidth=1)],
-        ['Soil Tillage'],
-        loc='lower left',
-        frameon=True,
-        fontsize=14
-    )
+    if show_bodenbearbeitung:
+        ax[1].plot([], [], color="orange", label="Soil Tillage")
 
     # Zeichne die Düngemittel-Balken auf der sekundären Achse mit einem niedrigeren zorder
     if show_duenger:
@@ -217,7 +230,7 @@ def generate_chart(fruchtfolge_file_path, start_year, end_year, options):
         ax_duenger.set_ylabel('Fertilization in kg N ha$^{-1}$', color='saddlebrown', fontsize=14)
         ax_duenger.grid(False)
 
-        bar_width = 15
+        bar_width = bw(15)
         # Düngemittel-Balken mit niedrigem Zorder zeichnen
         ax_duenger.bar(
             df_duenger['Date'],
@@ -229,54 +242,10 @@ def generate_chart(fruchtfolge_file_path, start_year, end_year, options):
             zorder=3  # Niedrigster zorder für Düngemittel-Balken
         )
 
-    if show_fruchtfolge:
-        # Obergrenze der y-Achse für die Positionen verwenden
-        upper_limit = ax[1].get_ylim()[1]
-
-        # Position der Fruchtfolge-Beschriftung knapp unterhalb der oberen Begrenzung
-        label_y_position = upper_limit - 8  # 8 Einheiten unter der oberen Begrenzung für die Beschriftung
-        bar_y_position = upper_limit - 16  # 15 Einheiten unter der oberen Begrenzung für die Balken
-
-        # Zeichne die grünen Balken knapp unterhalb der Fruchtfolge-Beschriftung
-        for index, row in fruchtfolge_df.iterrows():
-            bar_width = (row['End'] - row['Start']).days
-            ax[1].barh(
-                y=bar_y_position,
-                width=bar_width,
-                left=row['Start'],
-                height=3,
-                color='darkgreen',
-                alpha=0.5,
-                zorder=1  # Setzt die grünen Balken auf eine niedrigere Ebene
-            )
-
-    # Zeichne die Fruchtfolge-Beschriftungen zuletzt, um sie oben anzuzeigen
-    if show_fruchtfolge:
-        for index, row in fruchtfolge_df.iterrows():
-            bar_width = (row['End'] - row['Start']).days
-
-            # Füge eine solide weiße Überdeckung hinzu
-            ax[1].fill_between(
-                [row['Start'], row['End']],
-                label_y_position - 7, label_y_position + 7,  # Höhe des weißen Blocks
-                color='white',
-                zorder=6  # Höher als Balken, aber unter Text
-            )
-
-            # Erzeuge eine sichtbare Beschriftung mit deckendem Hintergrund
-            ax[1].text(
-                row['Start'] + pd.Timedelta(days=bar_width / 2),
-                label_y_position,
-                row['Crop'],
-                ha='center',
-                va='center',
-                color='black',  # Dunklere Schrift für besseren Kontrast
-                fontsize=14,
-                fontweight='bold',
-                bbox=dict(facecolor='white', alpha=1, edgecolor='black', linewidth=1.5, boxstyle='round,pad=0.3'),
-                zorder=7  # Höchste Ebene, über allem
-            )
-
+    # Crop labels are rendered on a dedicated strip, never over measurements.
+    if show_fruchtfolge and not fruchtfolge_df.empty:
+        crop_axis = fig.add_axes([.14,.5,.71,.05], sharex=ax[1])
+        crop_axis.set_axis_off()
     # Position der sekundären Achse rechts einstellen
     if show_duenger:
         ax_duenger.yaxis.set_label_position("right")
@@ -314,7 +283,7 @@ def generate_chart(fruchtfolge_file_path, start_year, end_year, options):
         # Adjust the color levels for the color bar
         levels = np.linspace(global_min, global_max, 15)
 
-        fig.subplots_adjust(left=0.2)  # Adjust left margin to make space for the colorbar
+
 
         # Remove the independent x-axis for the third plot
         for i, depth in enumerate(depths):
@@ -327,10 +296,7 @@ def generate_chart(fruchtfolge_file_path, start_year, end_year, options):
 
             # Create the contour plot using the custom colormap and adjusted levels
             contour = ax[2].contourf(X, Y, Z, levels=levels, cmap=cmap, vmin=global_min, vmax=global_max)
-            ax[2].text(dates.min(), i + 0.5, titles[i], va='center', ha='right', fontsize=14, color='black',
-                       rotation=90)
-
-        ax[2].set_yticks([])  # Hide Y-axis ticks
+        ax[2].set_yticks([.5, 1.5, 2.5], titles)
         ax[2].set_title(f'M10- Plant-available Nitrogen (N$_{{\\mathrm{{min}}}}$)',  fontsize=20)
         ax[2].grid(True)
 
@@ -408,10 +374,7 @@ def generate_chart(fruchtfolge_file_path, start_year, end_year, options):
 
     if show_nitrat_saugkerze or show_nitrat_sickerwanne or show_chlorid or show_bromid:
         # Horizontal line at 50 mg/l for nitrate drinking water limit
-        ax[3].axhline(y=50, color='crimson', linestyle='--')
-        ax[3].text(pd.Timestamp(f'{end_year}-12-31'), 24, 'Nitrate threshold for drinking water 50 mg l $^{-1}$', color='crimson', ha='right',
-                   va='bottom', fontsize=14)
-
+        ax[3].axhline(y=50, color='crimson', linestyle='--', label="Drinking water nitrate threshold (50 mg/L)")
         ax[3].set_title(f'M10 - Nitrate in Seepage Water and N loads',
                         fontsize=20)
         ax[3].set_xlabel('')
@@ -421,12 +384,12 @@ def generate_chart(fruchtfolge_file_path, start_year, end_year, options):
         ax[3].grid(True)
 
     if show_sickerwassermenge and not df_sickerwasser.empty:
-        sickerwasser_bars = ax3.bar(df_sickerwasser['Date'], df_sickerwasser['Seepage water amount'], width=5,
+        sickerwasser_bars = ax3.bar(df_sickerwasser['Date'], df_sickerwasser['Seepage water amount'], width=bw(5),
                                     color='royalblue', alpha=0.7, label='seepage water')
 
         # Plot N-loads bars on the secondary y-axis
     if show_n_frachten and not df_n_frachten.empty:
-        n_frachten_bars = ax3.bar(df_n_frachten['Date'], df_n_frachten['N-loads'], width=20, color='brown',
+        n_frachten_bars = ax3.bar(df_n_frachten['Date'], df_n_frachten['N-loads'], width=bw(20), color='brown',
                                   alpha=0.5, label='N loads biannual')
 
 
@@ -439,7 +402,7 @@ def generate_chart(fruchtfolge_file_path, start_year, end_year, options):
     if show_n_frachten and not df_n_frachten.empty and not any("N loads biannual" in label for label in labels):
         handles.append(n_frachten_bars[0])
         labels.append('N loads biannual')
-    ax[3].legend(handles, labels, loc='upper right', fontsize=14)
+
 
     # Adjust y-axis tick label font size
     ax3.tick_params(axis='y', labelsize=14)
@@ -459,6 +422,114 @@ def generate_chart(fruchtfolge_file_path, start_year, end_year, options):
     ax[2].set_xlim(min_date, max_date)
 
 
+    ax[0].set_title("M10 - Temperature, Precipitation and Irrigation")
+    ax[2].set_title("M10 - Plant-available Nitrogen (Nmin)")
+    ax[3].set_title("M10 - Nitrate in Seepage Water and N loads")
+    # Reflow only the active panels, reserving room outside the data areas.
+    if not any(active):
+        plt.close(fig)
+        raise ValueError("Select at least one parameter.")
+    twins = {0: [ax0_secondary], 1: [ax_duenger] if show_duenger else [], 2: [], 3: [ax3]}
+    visible = [i for i, on in enumerate(active) if on]
+    n = len(visible)
+    legends = {}
+    if show_bodenbearbeitung:
+        legends[1] = ax[1].get_legend_handles_labels()
+    if handles:
+        legends[3] = (handles, labels)
+    if adaptive_y:
+        for i in (1, 3):
+            ax[i].relim()
+            ax[i].autoscale(enable=True, axis="y")
+            ax[i].set_ylim(bottom=0)
+        if show_duenger:
+            ax_duenger.relim()
+            ax_duenger.autoscale(enable=True, axis="y")
+            upper = max(1, ax_duenger.get_ylim()[0], ax_duenger.get_ylim()[1])
+            ax_duenger.set_ylim(upper, 0)
+    # Choose compact date ticks according to the actual selected span.
+    if auto:
+        locator = AutoDateLocator(minticks=4, maxticks=max(5, int(width)), interval_multiples=True)
+        ax[0].xaxis.set_major_locator(locator)
+        ax[0].xaxis.set_major_formatter(ConciseDateFormatter(locator))
+    for i in range(4):
+        if not active[i]:
+            ax[i].set_visible(False)
+            for twin in twins[i]:
+                twin.set_visible(False)
+    # First pass determines crop-label widths in physical inches.
+    fig.canvas.draw()
+    renderer = fig.canvas.get_renderer()
+    crop_rows = []
+    if crop_axis is not None:
+        from matplotlib.font_manager import FontProperties
+        fp = FontProperties(size=font, weight="bold")
+        plot_width = width * .71 * fig.dpi
+        ends = []
+        for _, row in fruchtfolge_df.sort_values("Start").iterrows():
+            left = max(row.Start, min_date)
+            right = min(row.End, max_date)
+            center = (left + (right-left)/2)
+            label = str(row.Crop)
+            w = renderer.get_text_width_height_descent(label, fp, False)[0] + 14
+            # Keep full labels, wrapping only when wider than the full strip.
+            if w > plot_width:
+                import textwrap
+                label = "\n".join(textwrap.wrap(label, max(8, int(len(label)*plot_width/w))))
+                w = max(renderer.get_text_width_height_descent(t, fp, False)[0] for t in label.splitlines()) + 14
+            x = (center-min_date).total_seconds() / (max_date-min_date).total_seconds() * plot_width
+            x = min(max(x, w/2), plot_width-w/2)
+            lane = next((j for j,e in enumerate(ends) if e+8 <= x-w/2), len(ends))
+            if lane == len(ends): ends.append(x+w/2)
+            else: ends[lane] = x+w/2
+            crop_rows.append((left,right,center,label,x/plot_width,lane))
+    lane_count = max([r[-1]+1 for r in crop_rows] or [0])
+    crop_extra = lane_count * max(.42, font/72*2.8) if crop_rows else 0
+    # Reserve legend space outside by default: no occlusion of data even on twin axes.
+    outside = mode in ("Automatic", "Outside diagram")
+    legend_heights = {i: (len(v[1])+1)//2 * (font/72*1.6) + .20 for i,v in legends.items()} if outside else {}
+    gaps = max(.35, height*spacing*.55)
+    total = .65 + n*(height+.50) + max(0,n-1)*gaps + crop_extra + sum(legend_heights.values())
+    fig.set_size_inches(width,total)
+    top = total-.30
+    for i in visible:
+        top -= .50
+        if outside and i in legends:
+            top -= legend_heights[i]
+        if i == 1: top -= crop_extra
+        bottom = top-height
+        pos = [.14,bottom/total,.71,height/total]
+        ax[i].set_position(pos)
+        for twin in twins[i]: twin.set_position(pos)
+        ax[i].title.set_fontsize(font+3)
+        ax[i].set_title(ax[i].get_title(), fontsize=font+3, y=1+((crop_extra if i==1 else 0)+legend_heights.get(i,0)+.10)/height, pad=2)
+        for a in [ax[i]]+twins[i]:
+            a.tick_params(labelsize=font)
+            a.yaxis.label.set_size(font)
+        ax[i].tick_params(axis="x",labelbottom=i==visible[-1])
+        if i in legends:
+            h,l=legends[i]
+            if outside:
+                ax[i].legend(h,l,loc="lower center",bbox_to_anchor=(.5,1.01+(crop_extra/height if i==1 else 0)),ncol=2,fontsize=font*.82,frameon=False)
+            else:
+                ax[i].legend(h,l,loc={"Upper left":"upper left","Upper right":"upper right"}.get(mode,"best"),fontsize=font*.82)
+        top=bottom-gaps
+    if crop_axis is not None:
+        if crop_rows:
+            crop_axis.set_axes_locator(None)
+            p=ax[1].get_position()
+            crop_axis.set_position([p.x0,p.y1,p.width,crop_extra/total])
+            crop_axis.set_ylim(0, lane_count)
+            for left,right,center,label,x,lane in crop_rows:
+                crop_axis.plot([left,right],[lane+.15]*2,color="darkgreen",lw=3,clip_on=True)
+                crop_axis.annotate(label,xy=(center,lane+.15),xytext=(x,(lane+.62)/lane_count),textcoords="axes fraction",ha="center",va="center",fontsize=font,weight="bold",arrowprops=dict(arrowstyle="-",lw=.5,color="gray"))
+        else:
+            crop_axis.set_visible(False)
+    if cax is not None:
+        p=ax[2].get_position()
+        cax.set_position([.87,p.y0,.018,p.height])
+        cax.tick_params(labelsize=font)
+        cax.yaxis.label.set_size(font)
     return fig
 
 def main():
@@ -475,6 +546,15 @@ def main():
     labels = {'temperature': 'Temperature', 'bodenbearbeitung': 'Soil tillage', 'duenger': 'Fertilization', 'pflanzenhoehe': 'Plant height', 'chlorid': 'Chloride', 'bromid': 'Bromide', 'beregnung': 'Irrigation', 'fruchtfolge': 'Crop rotation', 'nitrat_saugkerze': 'Nitrate suction cup', 'nitrat_sickerwanne': 'Nitrate lysimeter', 'klimadaten': 'Precipitation', 'sickerwassermenge': 'Seepage water', 'n_frachten': 'N loads'}
     options = {key: st.sidebar.checkbox(label, value=True) for key, label in labels.items()}
     options["nmin"] = st.sidebar.checkbox("Nmin", value=True)
+    with st.sidebar.expander("Diagram settings", expanded=True):
+        options["layout"] = dict(
+            auto=st.checkbox("Automatic layout optimization", value=True),
+            width=st.slider("Figure width (inches)", 10, 24, 14),
+            height=st.slider("Height per subplot (inches)", 3.0, 8.0, 4.5, .5),
+            font=st.slider("Font size (pt)", 9, 18, 13),
+            spacing=st.slider("Subplot spacing", .15, .80, .35, .05),
+            legend=st.selectbox("Legend position", ["Automatic", "Outside diagram", "Upper left", "Upper right"]),
+            adaptive_y=st.checkbox("Adaptive Y-axis scaling", value=False))
     try:
         fig = generate_chart(data, start, end, options)
         st.pyplot(fig)
