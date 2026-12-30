@@ -6,6 +6,9 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import streamlit as st
+import streamlit.components.v1 as components
+import xml.etree.ElementTree as ET
+import math
 from matplotlib.colors import LinearSegmentedColormap
 from matplotlib.dates import YearLocator, DateFormatter
 
@@ -114,7 +117,7 @@ def generate_chart(fruchtfolge_file_path, start_year, end_year, options):
     df_pflanzenhoehe = df_pflanzenhoehe[
         (df_pflanzenhoehe['Date'].dt.year >= start_year) & (df_pflanzenhoehe['Date'].dt.year <= end_year)]
     fruchtfolge_df = fruchtfolge_df[
-        (fruchtfolge_df['Start'].dt.year >= start_year) & (fruchtfolge_df['End'].dt.year <= end_year)]
+        (fruchtfolge_df['Start'] <= pd.Timestamp(f'{end_year}-12-31')) & (fruchtfolge_df['End'] >= pd.Timestamp(f'{start_year}-01-01')) & (fruchtfolge_df['End'] >= fruchtfolge_df['Start']) & fruchtfolge_df['Crop'].notna()]
     df_bodenbearbeitung = df_bodenbearbeitung[
         (df_bodenbearbeitung['Date'].dt.year >= start_year) & (df_bodenbearbeitung['Date'].dt.year <= end_year)]
     df_beregnung = df_beregnung[
@@ -134,6 +137,7 @@ def generate_chart(fruchtfolge_file_path, start_year, end_year, options):
     nmin_data = nmin_data[mask]
 
     fig, ax = plt.subplots(4, 1, figsize=(12, 20), sharex=True)
+    cax = None
 
     # Finde das minimale und maximale Datum über alle relevanten Datensätze hinweg
     min_date = pd.Timestamp(f'{start_year}-01-01')
@@ -201,7 +205,8 @@ def generate_chart(fruchtfolge_file_path, start_year, end_year, options):
                 ax[1].axvline(x=row['Date'], color='orange', linestyle='-', linewidth=1, zorder=1)
 
     # Add a custom legend for Bodenbearbeitung with larger font size
-    ax[1].legend(
+    if show_bodenbearbeitung:
+        ax[1].legend(
         [plt.Line2D([0], [0], color='orange', linestyle='-', linewidth=1)],
         ['Soil Tillage'],
         loc='lower left',
@@ -255,17 +260,9 @@ def generate_chart(fruchtfolge_file_path, start_year, end_year, options):
         for index, row in fruchtfolge_df.iterrows():
             bar_width = (row['End'] - row['Start']).days
 
-            # Füge eine solide weiße Überdeckung hinzu
-            ax[1].fill_between(
-                [row['Start'], row['End']],
-                label_y_position - 7, label_y_position + 7,  # Höhe des weißen Blocks
-                color='white',
-                zorder=6  # Höher als Balken, aber unter Text
-            )
-
             # Erzeuge eine sichtbare Beschriftung mit deckendem Hintergrund
             ax[1].text(
-                row['Start'] + pd.Timedelta(days=bar_width / 2),
+                max(row['Start'], min_date) + (min(row['End'], max_date) - max(row['Start'], min_date)) / 2,
                 label_y_position,
                 row['Crop'],
                 ha='center',
@@ -459,7 +456,200 @@ def generate_chart(fruchtfolge_file_path, start_year, end_year, options):
     ax[2].set_xlim(min_date, max_date)
 
 
+    # Assign stable SVG IDs exclusively to movable graphical elements.
+    for i, axis in enumerate(fig.axes):
+        if axis is cax:
+            axis.set_gid("move-colorbar")
+            continue
+        if axis.title.get_text():
+            axis.title.set_gid(f"move-title-{i}")
+        for j, label in enumerate([axis.xaxis.label, axis.yaxis.label]):
+            if label.get_text():
+                label.set_gid(f"move-axis-label-{i}-{j}")
+        for j, label in enumerate(axis.texts):
+            if label.get_text():
+                label.set_gid(f"move-text-{i}-{j}")
+        legend = axis.get_legend()
+        if legend is not None:
+            legend.set_gid(f"move-legend-{i}")
     return fig
+
+
+def editor_html(fig, start, end):
+    """Self-contained SVG editor; all dragging and export run in the browser."""
+    buf = io.StringIO()
+    with matplotlib.rc_context({"svg.fonttype": "path"}):
+        fig.savefig(buf, format="svg", bbox_inches="tight", pad_inches=.18)
+    raw = buf.getvalue()
+    svg = raw[raw.index("<svg"):raw.rindex("</svg>")+6]
+    template = r"""<!doctype html>
+<html><head><meta charset="utf-8"><style>
+* { box-sizing:border-box; }
+body { margin:0; font:14px system-ui,sans-serif; color:#222; background:#fff; }
+#toolbar { display:flex; flex-wrap:wrap; align-items:center; gap:8px; padding:10px; position:sticky; top:0; background:#fff; border-bottom:1px solid #ddd; z-index:2; }
+button,select { font:inherit; border:1px solid #bbb; padding:7px 12px; border-radius:6px; background:white; color:#222; cursor:pointer; }
+button.primary { background:#1673b1; color:white; border-color:#1673b1; }
+#status { font-size:12px; color:#555; }
+#viewport { overflow:auto; background:#f2f4f6; padding:12px; }
+#paper { background:#fff; margin:auto; width:100%; line-height:0; }
+#paper svg { display:block; width:100%; height:auto; touch-action:pan-y; }
+#paper .drag-target { cursor:grab; touch-action:none; }
+#paper .drag-target.active { cursor:grabbing; }
+#paper .drag-target.selected { filter:drop-shadow(0 0 1.6px #2684ff); }
+#paper .drag-target:hover { filter:drop-shadow(0 0 1px #2684ff); }
+</style></head><body>
+<div id="toolbar">
+<button id="undo">Undo</button><button id="reset">Reset all</button>
+<button id="smaller" disabled>−</button><label>Object size <input id="size" type="number" min="25" max="200" step="5" value="100" disabled style="width:65px"> %</label><button id="larger" disabled>+</button><button id="reset-size" disabled>100%</button>
+<label>View <select id="zoom"><option value="75">75%</option><option value="100" selected>100%</option><option value="125">125%</option><option value="150">150%</option></select></label>
+<label>Export <select id="dpi"><option>150</option><option selected>300</option><option>600</option></select> dpi</label>
+<button class="primary" id="png">Download PNG</button><button id="svg">Download SVG</button>
+<span id="status">Click an object to resize or drag it. Data are locked.</span>
+</div><div id="viewport"><div id="paper">__SVG__</div></div>
+<script>
+(() => {
+const root=document.querySelector('#paper svg'), status=document.querySelector('#status');
+const ns='http://www.w3.org/2000/svg', paper=document.querySelector('#paper');
+const groups=Array.from(root.querySelectorAll('g[id^="move-"]'));
+const offsets=new Map(), history=[];
+let drag=null, selected=null;
+const centers=new Map();
+const sizeInput=document.querySelector('#size');
+function select(g){
+  if(selected)selected.classList.remove('selected');
+  selected=g;
+  if(g)g.classList.add('selected');
+  for(const id of ['size','smaller','larger','reset-size']) document.getElementById(id).disabled=!g;
+  sizeInput.value=g?Math.round(offsets.get(g)[2]*100):100;
+}
+function resize(percent){
+  if(!selected)return;
+  const old=offsets.get(selected).slice(), n=Math.max(25,Math.min(200,Number(percent)||100));
+  if(n/100!==old[2]){
+    history.push([selected,...old]);
+    apply(selected,old[0],old[1],n/100);
+  }
+  sizeInput.value=n;
+  status.textContent='Object size: '+n+'%.';
+}
+sizeInput.addEventListener('change',()=>resize(sizeInput.value));
+document.querySelector('#smaller').onclick=()=>resize(Math.round(offsets.get(selected)[2]*100)-5);
+document.querySelector('#larger').onclick=()=>resize(Math.round(offsets.get(selected)[2]*100)+5);
+document.querySelector('#reset-size').onclick=()=>resize(100);
+function apply(g,x,y,scale=1) {
+  offsets.set(g,[x,y,scale]);
+  const [cx,cy]=centers.get(g);
+  g.setAttribute('transform','translate('+x+' '+y+')'+(g.dataset.originalTransform?' '+g.dataset.originalTransform:'')+' translate('+cx+' '+cy+') scale('+scale+') translate('+(-cx)+' '+(-cy)+')');
+}
+for(const g of groups){
+  g.dataset.originalTransform=g.getAttribute('transform')||'';
+  g.classList.add('drag-target');
+  offsets.set(g,[0,0,1]);
+  // Transparent hit rectangle enables grabbing whitespace inside a legend or label.
+  const box=g.getBBox(), hit=document.createElementNS(ns,'rect');
+  centers.set(g,[box.x+box.width/2,box.y+box.height/2]);
+  hit.setAttribute('x',box.x-3);hit.setAttribute('y',box.y-3);
+  hit.setAttribute('width',Math.max(1,box.width+6));hit.setAttribute('height',Math.max(1,box.height+6));
+  hit.setAttribute('fill','transparent');hit.setAttribute('data-editor-hit','1');
+  g.insertBefore(hit,g.firstChild);
+}
+function point(e,g){
+  const ctm=g.parentNode.getScreenCTM();
+  return new DOMPoint(e.clientX,e.clientY).matrixTransform(ctm.inverse());
+}
+root.addEventListener('pointerdown',e=>{
+  const g=e.target.closest('g[id^="move-"]');
+  if(e.button!==0)return;
+  if(!g){select(null);return;}
+  select(g);
+  e.preventDefault();
+  const p=point(e,g), old=offsets.get(g).slice();
+  drag={g,p,old,id:e.pointerId};
+  g.classList.add('active');
+  root.setPointerCapture(e.pointerId);
+});
+root.addEventListener('pointermove',e=>{
+  if(!drag||drag.id!==e.pointerId)return;
+  const p=point(e,drag.g);
+  apply(drag.g,drag.old[0]+p.x-drag.p.x,drag.old[1]+p.y-drag.p.y,drag.old[2]);
+});
+function end(e){
+  if(!drag||drag.id!==e.pointerId)return;
+  const now=offsets.get(drag.g);
+  if(now[0]!==drag.old[0]||now[1]!==drag.old[1])history.push([drag.g,...drag.old]);
+  drag.g.classList.remove('active');drag=null;
+  status.textContent='Position updated. Export when ready.';
+}
+root.addEventListener('pointerup',end);root.addEventListener('pointercancel',end);
+document.querySelector('#undo').onclick=()=>{const h=history.pop();if(h){apply(...h);select(h[0]);}};
+document.querySelector('#reset').onclick=()=>{for(const g of groups)apply(g,0,0,1);history.length=0;select(null);status.textContent='Original layout restored.'};
+document.querySelector('#zoom').onchange=e=>paper.style.width=e.target.value+'%';
+function exportedSVG(){
+  const clone=root.cloneNode(true);
+  clone.querySelectorAll('[data-editor-hit]').forEach(x=>x.remove());
+  clone.querySelectorAll('.drag-target').forEach(x=>{x.removeAttribute('class');x.removeAttribute('data-original-transform');});
+  // Expand export if an edited element was moved beyond the original canvas.
+  const v=root.viewBox.baseVal;
+  let left=v.x,top=v.y,right=v.x+v.width,bottom=v.y+v.height;
+  const inv=root.getScreenCTM().inverse();
+  for(const g of groups){
+    const b=g.getBBox(), m=inv.multiply(g.getScreenCTM());
+    for(const [x,y] of [[b.x,b.y],[b.x+b.width,b.y],[b.x,b.y+b.height],[b.x+b.width,b.y+b.height]]){
+      const p=new DOMPoint(x,y).matrixTransform(m);
+      left=Math.min(left,p.x-5);top=Math.min(top,p.y-5);right=Math.max(right,p.x+5);bottom=Math.max(bottom,p.y+5);
+    }
+  }
+  const w=right-left,h=bottom-top;
+  clone.setAttribute('viewBox',[left,top,w,h].join(' '));
+  clone.setAttribute('width',w+'pt');clone.setAttribute('height',h+'pt');
+  return {text:new XMLSerializer().serializeToString(clone),w,h};
+}
+function download(blob,name){
+  const url=URL.createObjectURL(blob), a=document.createElement('a');
+  a.href=url;a.download=name;document.body.appendChild(a);a.click();a.remove();
+  setTimeout(()=>URL.revokeObjectURL(url),2000);
+}
+document.querySelector('#svg').onclick=()=>{
+  const ex=exportedSVG();download(new Blob([ex.text],{type:'image/svg+xml;charset=utf-8'}),'__NAME___edited.svg');
+};
+document.querySelector('#png').onclick=async()=>{
+  const btn=document.querySelector('#png');btn.disabled=true;status.textContent='Rendering PNG…';
+  let url;
+  try {
+    const ex=exportedSVG(),dpi=Number(document.querySelector('#dpi').value);
+    const w=Math.round(ex.w*dpi/72),h=Math.round(ex.h*dpi/72);
+    if(w*h>90000000)throw Error('Image too large. Choose a lower DPI.');
+    const canvas=document.createElement('canvas');canvas.width=w;canvas.height=h;
+    const ctx=canvas.getContext('2d');ctx.fillStyle='white';ctx.fillRect(0,0,w,h);
+    url=URL.createObjectURL(new Blob([ex.text],{type:'image/svg+xml;charset=utf-8'}));
+    const im=new Image();im.src=url;await im.decode();ctx.drawImage(im,0,0,w,h);
+    const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));
+    if(!blob)throw Error('PNG rendering failed.');
+    // Set physical resolution metadata (PNG pHYs chunk) to match the selected DPI.
+    const bytes=new Uint8Array(await blob.arrayBuffer());
+    const pixelsPerMeter=Math.round(dpi/0.0254);
+    const chunk=new Uint8Array(21), dv=new DataView(chunk.buffer);
+    dv.setUint32(0,9);chunk.set([112,72,89,115],4);dv.setUint32(8,pixelsPerMeter);dv.setUint32(12,pixelsPerMeter);chunk[16]=1;
+    let crc=0xffffffff;
+    for(let i=4;i<17;i++){crc^=chunk[i];for(let j=0;j<8;j++)crc=(crc>>>1)^((crc&1)?0xedb88320:0);}
+    dv.setUint32(17,(crc^0xffffffff)>>>0);
+    const parts=[bytes.slice(0,8)];let pos=8;
+    while(pos+12<=bytes.length){
+      const len=new DataView(bytes.buffer,bytes.byteOffset+pos,4).getUint32(0);
+      const type=String.fromCharCode(...bytes.slice(pos+4,pos+8));
+      const next=pos+12+len;
+      if(type!=='pHYs')parts.push(bytes.slice(pos,next));
+      if(type==='IHDR')parts.push(chunk);
+      pos=next;
+    }
+    download(new Blob(parts,{type:'image/png'}),'__NAME___edited_'+dpi+'dpi.png');
+    status.textContent='PNG exported: '+w+' × '+h+' pixels.';
+  }catch(err){status.textContent=err.message;}finally{if(url)URL.revokeObjectURL(url);btn.disabled=false;}
+};
+})();
+</script></body></html>"""
+    return template.replace("__SVG__", svg).replace("__NAME__", f"M10_{start}_{end}")
+
 
 def main():
     st.title("Marchfeld – Data Dashboard")
@@ -477,11 +667,13 @@ def main():
     options["nmin"] = st.sidebar.checkbox("Nmin", value=True)
     try:
         fig = generate_chart(data, start, end, options)
-        st.pyplot(fig)
-        for fmt in ("png", "tiff"):
-            buf = io.BytesIO()
-            fig.savefig(buf, format=fmt, dpi=300, bbox_inches="tight")
-            st.download_button(f"Download {fmt.upper()}", buf.getvalue(), file_name=f"M10_{start}_{end}.{fmt}", mime=f"image/{fmt}")
+        st.caption("Click an object and adjust Object size (25–200%), or drag it. Data and axes remain fixed.")
+        components.html(editor_html(fig, start, end), height=1050, scrolling=True)
+        with st.expander("Original unedited downloads"):
+            for fmt in ("png", "tiff"):
+                buf = io.BytesIO()
+                fig.savefig(buf, format=fmt, dpi=300, bbox_inches="tight")
+                st.download_button(f"Download original {fmt.upper()}", buf.getvalue(), file_name=f"M10_{start}_{end}.{fmt}", mime=f"image/{fmt}")
         plt.close(fig)
     except Exception as exc:
         plt.close("all")
@@ -490,4 +682,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-
