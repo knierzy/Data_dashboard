@@ -14,11 +14,13 @@ from matplotlib.dates import YearLocator, DateFormatter
 
 st.set_page_config(page_title="Marchfeld Data Dashboard", layout="wide")
 
+STATIONS = ["M10", "M9"]
+
 @st.cache_data
 def read_excel(path, **kwargs):
     return pd.read_excel(io.BytesIO(path), **kwargs)
 
-def generate_chart(fruchtfolge_file_path, start_year, end_year, options):
+def generate_chart(fruchtfolge_file_path, start_year, end_year, options, station):
     pflanzenhoehe_file_path = fruchtfolge_file_path
     show_temperature = options['temperature']
     show_bodenbearbeitung = options['bodenbearbeitung']
@@ -35,9 +37,9 @@ def generate_chart(fruchtfolge_file_path, start_year, end_year, options):
     show_n_frachten = options['n_frachten']
     selected_parameters = options["nmin"]
     # Read the data
-    nmin_df = read_excel(fruchtfolge_file_path, sheet_name='Nmin_M10')
-    fruchtfolge_df = read_excel(fruchtfolge_file_path, sheet_name='Bew_M10')
-    df_bodenbearbeitung = read_excel(fruchtfolge_file_path, sheet_name='Bew_M10')
+    nmin_df = read_excel(fruchtfolge_file_path, sheet_name=f"Nmin_{station}")
+    fruchtfolge_df = read_excel(fruchtfolge_file_path, sheet_name=f"Bew_{station}")
+    df_bodenbearbeitung = read_excel(fruchtfolge_file_path, sheet_name=f"Bew_{station}")
     df_pflanzenhoehe = read_excel(pflanzenhoehe_file_path, sheet_name="Protokoll", header=None)
     df_pflanzenhoehe = df_pflanzenhoehe[[1, 7]]
     df_pflanzenhoehe.columns = ['Date', 'Plant height']
@@ -45,13 +47,13 @@ def generate_chart(fruchtfolge_file_path, start_year, end_year, options):
     df_pflanzenhoehe['Plant height'] = pd.to_numeric(df_pflanzenhoehe['Plant height'], errors='coerce')
 
     # Read irrigation data
-    df_beregnung = read_excel(fruchtfolge_file_path, sheet_name='Bew_M10', usecols=['Unnamed: 17', 'Unnamed: 18'])
+    df_beregnung = read_excel(fruchtfolge_file_path, sheet_name=f"Bew_{station}", usecols=['Unnamed: 17', 'Unnamed: 18'])
     df_beregnung.columns = ['Date', 'Rain amount mm']
     df_beregnung['Rain amount mm'] = pd.to_numeric(df_beregnung['Rain amount mm'], errors='coerce')
     df_beregnung['Date'] = pd.to_datetime(df_beregnung['Date'], format='%d.%m.%Y', errors='coerce', dayfirst=True)
 
     # Read fertilizer data
-    df_duenger = read_excel(fruchtfolge_file_path, sheet_name="Bew_M10")
+    df_duenger = read_excel(fruchtfolge_file_path, sheet_name=f"Bew_{station}")
     df_duenger = df_duenger.rename(columns={'Unnamed: 11': 'Date', 'Unnamed: 13': 'kg N/ha'})
     df_duenger['Date'] = pd.to_datetime(df_duenger['Date'], format='%d.%m.%Y', errors='coerce', dayfirst=True)
     df_duenger = df_duenger[df_duenger['Date'].notna()]
@@ -161,7 +163,7 @@ def generate_chart(fruchtfolge_file_path, start_year, end_year, options):
 
     # Configure the x-axis with larger font for year labels
     if show_temperature:
-        ax[0].set_title('M10 - Temperature, Precipitation and Irrigation', fontsize=20)
+        ax[0].set_title(f'{station} - Temperature, Precipitation and Irrigation', fontsize=20)
     ax[0].set_xlim(pd.to_datetime(f'{start_year}-01-01'), pd.to_datetime(f'{end_year}-12-31'))
     ax[0].xaxis.set_major_locator(YearLocator())
     ax[0].xaxis.set_major_formatter(DateFormatter('%Y'))  # Show only years
@@ -284,7 +286,7 @@ def generate_chart(fruchtfolge_file_path, start_year, end_year, options):
         ax_duenger.tick_params(axis='y', colors='saddlebrown', labelsize=14)
 
     if show_fruchtfolge or show_pflanzenhoehe or show_bodenbearbeitung or show_duenger:
-        ax[1].set_title('M10 - Crop Rotation, Soil Tillage and Plant Height', fontsize=20)
+        ax[1].set_title(f'{station} - Crop Rotation, Soil Tillage and Plant Height', fontsize=20)
         ax[1].set_ylabel('Plant Height (cm)', fontsize=18)
         ax[1].grid(True, axis='y')  # Add grid lines for y-axis
         ax[1].tick_params(axis='y', labelsize=14)
@@ -328,7 +330,7 @@ def generate_chart(fruchtfolge_file_path, start_year, end_year, options):
                        rotation=90)
 
         ax[2].set_yticks([])  # Hide Y-axis ticks
-        ax[2].set_title(f'M10- Plant-available Nitrogen (N$_{{\\mathrm{{min}}}}$)',  fontsize=20)
+        ax[2].set_title(f'{station} - Plant-available Nitrogen (N$_{{\\mathrm{{min}}}}$)',  fontsize=20)
         ax[2].grid(True)
 
         ax[2].set_ylim(len(depths), 0)  # Invert the y-axis to show 0-30 cm at the top
@@ -409,7 +411,7 @@ def generate_chart(fruchtfolge_file_path, start_year, end_year, options):
         ax[3].text(pd.Timestamp(f'{end_year}-12-31'), 24, 'Nitrate threshold for drinking water 50 mg l $^{-1}$', color='crimson', ha='right',
                    va='bottom', fontsize=14)
 
-        ax[3].set_title(f'M10 - Nitrate in Seepage Water and N loads',
+        ax[3].set_title(f'{station} - Nitrate in Seepage Water and N loads',
                         fontsize=20)
         ax[3].set_xlabel('')
         ax[3].set_ylabel('Concentration (mg l$^{-1}$)', fontsize=16)
@@ -475,7 +477,7 @@ def generate_chart(fruchtfolge_file_path, start_year, end_year, options):
     return fig
 
 
-def editor_html(fig, start, end):
+def editor_html(fig, start, end, station):
     """Self-contained SVG editor; all dragging and export run in the browser."""
     buf = io.StringIO()
     with matplotlib.rc_context({"svg.fonttype": "path"}):
@@ -648,16 +650,19 @@ document.querySelector('#png').onclick=async()=>{
 };
 })();
 </script></body></html>"""
-    return template.replace("__SVG__", svg).replace("__NAME__", f"M10_{start}_{end}")
+    return template.replace("__SVG__", svg).replace("__NAME__", f"{station}_{start}_{end}")
 
 
 def main():
     st.title("Marchfeld – Data Dashboard")
-    st.caption("Monitoring station M10")
-    path = Path(__file__).with_name("M10.xlsx")
-    uploaded = st.sidebar.file_uploader("Alternative M10 Excel file", type=["xlsx"])
+    st.sidebar.header("Monitoring station")
+    station = st.sidebar.radio("Select monitoring station", STATIONS, label_visibility="collapsed")
+    st.sidebar.divider()
+    st.caption(f"Monitoring station {station}")
+    path = Path(__file__).with_name(f"{station}.xlsx")
+    uploaded = st.sidebar.file_uploader(f"Alternative {station} Excel file", type=["xlsx"], key=f"upload_{station}")
     if uploaded is None and not path.exists():
-        st.error("M10.xlsx not found. Upload the workbook or place it next to app.py.")
+        st.error(f"{station}.xlsx not found. Upload the workbook or place it next to app.py.")
         return
     data = uploaded.getvalue() if uploaded else path.read_bytes()
     start, end = st.sidebar.slider("Year range", 2000, 2035, (2016, 2026))
@@ -666,19 +671,19 @@ def main():
     options = {key: st.sidebar.checkbox(label, value=True) for key, label in labels.items()}
     options["nmin"] = st.sidebar.checkbox("Nmin", value=True)
     try:
-        fig = generate_chart(data, start, end, options)
+        fig = generate_chart(data, start, end, options, station)
         st.caption("Click an object and adjust Object size (25–200%), or drag it. Data and axes remain fixed.")
-        components.html(editor_html(fig, start, end), height=1050, scrolling=True)
+        components.html(editor_html(fig, start, end, station), height=1050, scrolling=True)
         with st.expander("Original unedited downloads"):
             for fmt in ("png", "tiff"):
                 buf = io.BytesIO()
                 fig.savefig(buf, format=fmt, dpi=300, bbox_inches="tight")
-                st.download_button(f"Download original {fmt.upper()}", buf.getvalue(), file_name=f"M10_{start}_{end}.{fmt}", mime=f"image/{fmt}")
+                st.download_button(f"Download original {fmt.upper()}", buf.getvalue(), file_name=f"{station}_{start}_{end}.{fmt}", mime=f"image/{fmt}")
         plt.close(fig)
     except Exception as exc:
         plt.close("all")
         st.error(f"Could not generate diagram: {exc}")
-        st.caption("Please check the sheet names and column assignments in M10.xlsx.")
+        st.caption(f"Please check the sheet names and column assignments in {station}.xlsx.")
 
 if __name__ == "__main__":
     main()
